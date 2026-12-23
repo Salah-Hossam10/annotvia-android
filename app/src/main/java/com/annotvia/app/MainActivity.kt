@@ -1,0 +1,283 @@
+package com.annotvia.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.browser.customtabs.CustomTabsIntent
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
+
+/**
+ * Annotvia for Android: the portal (panel.annotvia.com) in a full-screen web view, plus what a website can't do on a phone:
+ *  - calls use the phone's own microphone or wired earphones, never Bluetooth (AudioRouter)
+ *  - the call and the recording keep running when the screen turns off or the phone is locked (CallService)
+ *  - Google sign-in opens in Chrome (Google refuses sign-in inside apps' web views) and comes back here
+ *  - files the portal saves (recordings, ZIPs, CSVs) go to the phone's Downloads folder
+ * Everything else is the live website, so every website update reaches the app without an app update.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var web: WebView
+    private lateinit var router: AudioRouter
+    private var pendingPermission: PermissionRequest? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val portal = Uri.parse(BuildConfig.PORTAL)
+
+    companion object {
+        private const val REQ_MIC = 11
+        private const val REQ_FILE = 12
+        private const val REQ_NOTIFY = 13
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        router = AudioRouter(this)
+        web = WebView(this)
+        setContentView(web)
+
+        with(web.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // the portal recognises the app by this tag (and by window.AnnotviaApp)
+            userAgentString = "$userAgentString AnnotviaApp/${BuildConfig.VERSION_NAME}"
+        }
+        // keep the page's sound and microphone running at full priority while it is not on screen (screen off at the ear)
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        web.addJavascriptInterface(Bridge(), "AnnotviaApp")
+
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val u = request.url
+                if (u.scheme == "https" && u.host == portal.host) return false
+                // any other site (Supabase/Google sign-in, links in guides) opens in the phone's browser
+                openOutside(u)
+                return true
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                main.post {
+                    if (request.origin.host != portal.host) { request.deny(); return@post }
+                    val wantsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                    if (!wantsMic) { request.deny(); return@post }
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        router.preferWiredOrBuiltIn()
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    } else {
+                        pendingPermission = request
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+                    }
+                }
+            }
+
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    startActivityForResult(params.createIntent(), REQ_FILE); true
+                } catch (e: ActivityNotFoundException) {
+                    fileCallback = null; false
+                }
+            }
+        }
+
+        if (savedInstanceState != null) web.restoreState(savedInstanceState)
+        else web.loadUrl(startUrl(intent))
+
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+        checkForUpdate()
+    }
+
+    /** annotvia://auth?code=… (Google sign-in finished in Chrome) → the portal finishes the sign-in with that code */
+    private fun startUrl(i: Intent?): String {
+        val d = i?.data
+        if (d != null && d.scheme == "annotvia" && d.host == "auth") {
+            val q = d.encodedQuery
+            return if (q.isNullOrEmpty()) BuildConfig.PORTAL + "/" else BuildConfig.PORTAL + "/?" + q
+        }
+        return BuildConfig.PORTAL + "/"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val d = intent.data
+        if (d != null && d.scheme == "annotvia") web.loadUrl(startUrl(intent))
+    }
+
+    private fun openOutside(u: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            val p = pendingPermission ?: return
+            pendingPermission = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                router.preferWiredOrBuiltIn()
+                p.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+            } else p.deny()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback = null
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+
+    // The page is NOT paused when the activity goes to the background: a call must keep going with the screen off.
+    override fun onDestroy() {
+        CallService.stop(this)
+        router.release()
+        web.destroy()
+        super.onDestroy()
+    }
+
+    /** Called by the portal through window.AnnotviaApp. Runs on a background thread, so UI work is posted to the main thread. */
+    inner class Bridge {
+        @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun versionCode(): Int = BuildConfig.VERSION_CODE
+
+        /** a call screen opened: built-in or wired microphone, screen on, keep running in the background, screen off at the ear */
+        @JavascriptInterface fun callStarted(code: String) = main.post {
+            router.preferWiredOrBuiltIn()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // the screen turns off at the ear only when there are no earphones (with earphones a hand over the sensor would black it out)
+            CallService.start(this@MainActivity, code, router.route() != "wired")
+        }.let { }
+
+        /** the microphone check closed: the phone's audio back to normal */
+        @JavascriptInterface fun micReleased() = main.post { router.release() }.let { }
+
+        @JavascriptInterface fun callEnded() = main.post {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            CallService.stop(this@MainActivity)
+            router.release()
+        }.let { }
+
+        /** where the call's sound goes: "wired", "builtin" (phone's own mic, voice at the ear) or "other" */
+        @JavascriptInterface fun audioRoute(): String = router.route()
+
+        /** Google sign-in: open Supabase's sign-in page in Chrome (Custom Tab); it comes back as annotvia://auth?code=… */
+        @JavascriptInterface fun openAuth(url: String) = main.post {
+            val u = Uri.parse(url)
+            if (u.scheme != "https") return@post
+            try {
+                CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this@MainActivity, u)
+            } catch (e: Exception) {
+                openOutside(u)
+            }
+        }.let { }
+
+        @JavascriptInterface fun openExternal(url: String) = main.post {
+            val u = Uri.parse(url)
+            if (u.scheme == "https" || u.scheme == "mailto") openOutside(u)
+        }.let { }
+
+        /** a file the portal made (recording, ZIP, CSV): saved to Downloads */
+        @JavascriptInterface fun saveFile(name: String, mime: String, base64: String): Boolean {
+            return try {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                val safe = name.replace(Regex("[^A-Za-z0-9._ ()\\-\\u0600-\\u06FF]"), "_").take(120).ifEmpty { "annotvia-file" }
+                val where: String
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safe)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mime.ifEmpty { "application/octet-stream" })
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Annotvia")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    where = "Downloads/Annotvia"
+                } else {
+                    // Android 8–9: the app's own Downloads folder (no storage permission needed)
+                    val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+                    java.io.File(dir, safe).writeBytes(bytes)
+                    where = dir.absolutePath
+                }
+                main.post { Toast.makeText(this@MainActivity, "Saved to $where: $safe", Toast.LENGTH_LONG).show() }
+                true
+            } catch (e: Exception) {
+                main.post { Toast.makeText(this@MainActivity, "Could not save the file", Toast.LENGTH_LONG).show() }
+                false
+            }
+        }
+    }
+
+    /** The website's /app/version.json says which app build is the newest; if this one is older, offer the update. */
+    private fun checkForUpdate() {
+        thread {
+            try {
+                val c = URL(BuildConfig.PORTAL + "/app/version.json").openConnection() as HttpURLConnection
+                c.connectTimeout = 6000; c.readTimeout = 6000; c.useCaches = false
+                if (c.responseCode != 200) return@thread
+                val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                val newest = j.optInt("versionCode", 0)
+                val apk = j.optString("apk", "/app/annotvia.apk")
+                val notes = j.optString("notes", "")
+                if (newest > BuildConfig.VERSION_CODE) main.post {
+                    if (isFinishing) return@post
+                    AlertDialog.Builder(this)
+                        .setTitle("A new version of the Annotvia app is available")
+                        .setMessage(if (notes.isEmpty()) "Update now to keep calls and recordings working well." else notes)
+                        .setPositiveButton("Update") { _, _ -> openOutside(Uri.parse(if (apk.startsWith("http")) apk else BuildConfig.PORTAL + apk)) }
+                        .setNegativeButton("Later", null)
+                        .show()
+                }
+            } catch (_: Exception) { }
+        }
+    }
+}
