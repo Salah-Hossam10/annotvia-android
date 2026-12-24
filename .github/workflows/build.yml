@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to publish each build as the newest release (the portal's download link points there)
     steps:
       - uses: actions/checkout@v5
 
@@ -56,3 +58,25 @@ jobs:
           name: annotvia-app
           path: annotvia.apk
           retention-days: 30
+
+      # v1.1 publish: the newest release always holds annotvia.apk and version.json, so
+      # https://panel.annotvia.com/api/app/download and the in-app update message always give the newest build
+      - name: Version
+        id: v
+        run: |
+          CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | grep -oE '[0-9]+')
+          NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"; echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          printf '{"versionCode":%s,"versionName":"%s","apk":"/api/app/download","notes":""}\n' "$CODE" "$NAME" > version.json
+          cat version.json
+
+      - name: Publish as the newest release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.name }}-build${{ github.run_number }}
+          name: Annotvia ${{ steps.v.outputs.name }} (build ${{ github.run_number }})
+          make_latest: true
+          files: |
+            annotvia.apk
+            version.json
