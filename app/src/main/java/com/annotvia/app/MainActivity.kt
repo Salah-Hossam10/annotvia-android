@@ -264,7 +264,7 @@ class MainActivity : Activity() {
     private fun checkForUpdate() {
         thread {
             try {
-                val c = URL(BuildConfig.PORTAL + "/app/version.json").openConnection() as HttpURLConnection
+                val c = URL(BuildConfig.PORTAL + "/api/app/version").openConnection() as HttpURLConnection
                 c.connectTimeout = 6000; c.readTimeout = 6000; c.useCaches = false
                 if (c.responseCode != 200) return@thread
                 val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
