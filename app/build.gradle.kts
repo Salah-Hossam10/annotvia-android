@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Raise both numbers for every new app build you publish (the website's /app/version.json uses versionCode).
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         buildConfigField("String", "PORTAL", "\"https://panel.annotvia.com\"")
     }
 

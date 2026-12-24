@@ -35,7 +35,7 @@ import kotlin.concurrent.thread
 
 /**
  * Annotvia for Android: the portal (panel.annotvia.com) in a full-screen web view, plus what a website can't do on a phone:
- *  - calls use the phone's own microphone or wired earphones, never Bluetooth (AudioRouter)
+ *  - calls use the phone's own microphone or wired earphones, or Bluetooth earphones, chosen by itself (AudioRouter)
  *  - the call and the recording keep running when the screen turns off or the phone is locked (CallService)
  *  - Google sign-in opens in Chrome (Google refuses sign-in inside apps' web views) and comes back here
  *  - files the portal saves (recordings, ZIPs, CSVs) go to the phone's Downloads folder
@@ -45,6 +45,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var router: AudioRouter
+    private var callCode: String? = null
     private var pendingPermission: PermissionRequest? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val main = Handler(Looper.getMainLooper())
@@ -59,7 +60,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        router = AudioRouter(this)
+        // during a call: earphones in or out also decides whether the screen turns off at the ear
+        router = AudioRouter(this) { route -> callCode?.let { CallService.start(this@MainActivity, it, route == "builtin") } }
         web = WebView(this)
         // v1.1 the page's own light/dark colours, no white flash in dark mode (the portal draws its real dark theme itself)
         web.setBackgroundColor(getColor(R.color.night_bg))
@@ -97,7 +99,7 @@ class MainActivity : Activity() {
                     val wantsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                     if (!wantsMic) { request.deny(); return@post }
                     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        router.preferWiredOrBuiltIn()
+                        router.start()
                         request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
                     } else {
                         pendingPermission = request
@@ -156,7 +158,7 @@ class MainActivity : Activity() {
             val p = pendingPermission ?: return
             pendingPermission = null
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                router.preferWiredOrBuiltIn()
+                router.start()
                 p.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
             } else p.deny()
         }
@@ -194,12 +196,13 @@ class MainActivity : Activity() {
         @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
         @JavascriptInterface fun versionCode(): Int = BuildConfig.VERSION_CODE
 
-        /** a call screen opened: built-in or wired microphone, screen on, keep running in the background, screen off at the ear */
+        /** a call screen opened: the connected earphones or the phone itself, screen on, keep running in the background, screen off at the ear */
         @JavascriptInterface fun callStarted(code: String) = main.post {
-            router.preferWiredOrBuiltIn()
+            router.start()
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             // the screen turns off at the ear only when there are no earphones (with earphones a hand over the sensor would black it out)
-            CallService.start(this@MainActivity, code, router.route() != "wired")
+            callCode = code
+            CallService.start(this@MainActivity, code, router.route() == "builtin")
         }.let { }
 
         /** the microphone check closed: the phone's audio back to normal */
@@ -207,11 +210,12 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun callEnded() = main.post {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            callCode = null
             CallService.stop(this@MainActivity)
             router.release()
         }.let { }
 
-        /** where the call's sound goes: "wired", "builtin" (phone's own mic, voice at the ear) or "other" */
+        /** where the call's sound goes: "wired", "bluetooth", "builtin" (phone's own mic, voice at the ear) or "other" */
         @JavascriptInterface fun audioRoute(): String = router.route()
 
         /** Google sign-in: open Supabase's sign-in page in Chrome (Custom Tab); it comes back as annotvia://auth?code=… */

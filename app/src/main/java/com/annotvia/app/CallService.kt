@@ -65,6 +65,8 @@ class CallService : Service() {
         if (cpu == null) cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "annotvia:call").apply { acquire(MAX_MS) }
         if (atEar && ear == null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
             ear = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "annotvia:ear").apply { acquire(MAX_MS) }
+        // earphones were connected during the call: the sensor must not turn the screen off any more
+        if (!atEar) { try { if (ear?.isHeld == true) ear?.release() } catch (_: Exception) { }; ear = null }
         return START_NOT_STICKY
     }
 
