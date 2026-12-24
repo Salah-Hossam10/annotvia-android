@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phone in dark mode: a dark app theme, so the portal's "System" setting sees dark (prefers-color-scheme) -->
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#0B1513</item>
+        <item name="android:navigationBarColor">#0E171A</item>
+        <item name="android:windowBackground">@color/night_bg</item>
+    </style>
+</resources>

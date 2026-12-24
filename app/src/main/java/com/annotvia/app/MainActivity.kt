@@ -61,6 +61,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         router = AudioRouter(this)
         web = WebView(this)
+        // v1.1 the page's own light/dark colours, no white flash in dark mode (the portal draws its real dark theme itself)
+        web.setBackgroundColor(getColor(R.color.night_bg))
+        if (Build.VERSION.SDK_INT >= 33) web.settings.isAlgorithmicDarkeningAllowed = false
         setContentView(web)
 
         with(web.settings) {
