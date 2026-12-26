@@ -8,24 +8,36 @@ import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
 import org.json.JSONObject
@@ -39,11 +51,19 @@ import kotlin.concurrent.thread
  *  - the call and the recording keep running when the screen turns off or the phone is locked (CallService)
  *  - Google sign-in opens in Chrome (Google refuses sign-in inside apps' web views) and comes back here
  *  - files the portal saves (recordings, ZIPs, CSVs) go to the phone's Downloads folder
+ *  - v1.3 without internet: a clear page that opens the portal by itself when the connection is back; and when the phone is out
+ *    of memory and Android ends the web page, the page opens again instead of the app closing
  * Everything else is the live website, so every website update reaches the app without an app update.
  */
 class MainActivity : Activity() {
 
+    private lateinit var root: FrameLayout
     private lateinit var web: WebView
+    private var offline: View? = null
+    private var offlineText: TextView? = null
+    private var pageFailed = false
+    private var lastCrash = 0L
+    private var netWatch: ConnectivityManager.NetworkCallback? = null
     private lateinit var router: AudioRouter
     private var callCode: String? = null
     private var pendingPermission: PermissionRequest? = null
@@ -57,16 +77,33 @@ class MainActivity : Activity() {
         private const val REQ_NOTIFY = 13
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // during a call: earphones in or out also decides whether the screen turns off at the ear
         router = AudioRouter(this) { route -> callCode?.let { CallService.start(this@MainActivity, it, route == "builtin") } }
+        root = FrameLayout(this)
+        root.setBackgroundColor(getColor(R.color.night_bg))
+        setContentView(root)
+        buildWeb()
+
+        // a saved page that can't be restored (or nothing saved) opens the portal
+        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(startUrl(intent))
+        watchNetwork()
+
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+        checkForUpdate()
+    }
+
+    /** The web view with all its settings. Called again when Android ended the page because the phone ran out of memory. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun buildWeb() {
         web = WebView(this)
         // v1.1 the page's own light/dark colours, no white flash in dark mode (the portal draws its real dark theme itself)
         web.setBackgroundColor(getColor(R.color.night_bg))
         if (Build.VERSION.SDK_INT >= 33) web.settings.isAlgorithmicDarkeningAllowed = false
-        setContentView(web)
+        root.addView(web, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         with(web.settings) {
             javaScriptEnabled = true
@@ -89,6 +126,23 @@ class MainActivity : Activity() {
                 if (u.scheme == "https" && u.host == portal.host) return false
                 // any other site (Supabase/Google sign-in, links in guides) opens in the phone's browser
                 openOutside(u)
+                return true
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { pageFailed = false }
+
+            override fun onPageFinished(view: WebView, url: String?) { if (!pageFailed) hideOffline() }
+
+            // only when the page itself can't open; one failed picture or request inside a working page changes nothing
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (!request.isForMainFrame) return
+                pageFailed = true
+                showOffline()
+            }
+
+            // Android ended the page (almost always: the phone is out of memory). Without this the whole app closes.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view === web) pageGone()
                 return true
             }
         }
@@ -118,14 +172,83 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
 
-        if (savedInstanceState != null) web.restoreState(savedInstanceState)
-        else web.loadUrl(startUrl(intent))
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+    private fun online(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun retry() {
+        pageFailed = false
+        // the address of the page that failed; the portal's first page when there is none
+        val u = web.url
+        if (u.isNullOrEmpty() || Uri.parse(u).host != portal.host) web.loadUrl(BuildConfig.PORTAL + "/") else web.reload()
+    }
+
+    private fun showOffline() {
+        val text = getString(if (online()) R.string.off_text_net else R.string.off_text)
+        if (offline != null) { offlineText?.text = text; return }
+        val ink = getColor(R.color.off_ink)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+            setBackgroundColor(getColor(R.color.night_bg))
+            isClickable = true   // nothing underneath can be pressed
         }
-        checkForUpdate()
+        val title = TextView(this).apply { setText(R.string.off_title); textSize = 20f; gravity = Gravity.CENTER; setTextColor(ink) }
+        val body = TextView(this).apply { this.text = text; textSize = 15f; gravity = Gravity.CENTER; setTextColor(ink); alpha = 0.8f; setPadding(0, dp(10), 0, dp(20)) }
+        val go = Button(this).apply { setText(R.string.off_retry); isAllCaps = false; setOnClickListener { retry() } }
+        for (v in listOf<View>(title, body, go))
+            box.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        offline = box
+        offlineText = body
+    }
+
+    private fun hideOffline() {
+        offline?.let { root.removeView(it) }
+        offline = null
+        offlineText = null
+    }
+
+    /** The connection is back while the "no internet" page shows: open the portal without a tap. */
+    private fun watchNetwork() {
+        val w = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                main.postDelayed({ if (offline != null && !isFinishing && !isDestroyed) retry() }, 800)
+            }
+        }
+        try {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(w)
+            netWatch = w
+        } catch (_: Exception) { }
+    }
+
+    /** The page is gone: end what belonged to it (call notification, sound route, screen on), then open the portal again. */
+    private fun pageGone() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        callCode = null
+        CallService.stop(this)
+        router.release()
+        pendingPermission = null
+        fileCallback = null
+        val old = web
+        root.removeView(old)
+        old.destroy()
+        if (isFinishing || isDestroyed) return
+        buildWeb()
+        val now = SystemClock.elapsedRealtime()
+        val again = lastCrash > 0 && now - lastCrash < 15000
+        lastCrash = now
+        // twice in a few seconds: wait for a tap instead of trying for ever
+        if (again) { showOffline(); return }
+        web.loadUrl(BuildConfig.PORTAL + "/")
+        Toast.makeText(this, R.string.page_restarted, Toast.LENGTH_LONG).show()
     }
 
     /** annotvia://auth?code=… (Google sign-in finished in Chrome) → the portal finishes the sign-in with that code */
@@ -180,11 +303,13 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        if (offline == null && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 
     // The page is NOT paused when the activity goes to the background: a call must keep going with the screen off.
     override fun onDestroy() {
+        netWatch?.let { try { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } catch (_: Exception) { } }
+        netWatch = null
         CallService.stop(this)
         router.release()
         web.destroy()

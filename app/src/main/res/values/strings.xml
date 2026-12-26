@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Annotvia</string>
+    <string name="off_title">No internet connection</string>
+    <string name="off_text">Check your Wi-Fi or mobile data. The page opens by itself when you are back online.</string>
+    <string name="off_text_net">Your phone is online, but the page did not open. Wait a moment, then try again.</string>
+    <string name="off_retry">Try again</string>
+    <string name="page_restarted">The phone was low on memory, so the page was opened again. If you were in a call, open it again.</string>
 </resources>

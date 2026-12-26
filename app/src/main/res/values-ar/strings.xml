@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Annotvia</string>
+    <string name="off_title">لا يوجد اتصال بالإنترنت</string>
+    <string name="off_text">تأكد من الواي فاي أو بيانات الهاتف. تفتح الصفحة تلقائيًا عند عودة الاتصال.</string>
+    <string name="off_text_net">هاتفك متصل بالإنترنت، لكن الصفحة لم تفتح. انتظر قليلًا ثم حاول مرة أخرى.</string>
+    <string name="off_retry">حاول مرة أخرى</string>
+    <string name="page_restarted">ذاكرة الهاتف كانت ممتلئة، ففتحنا الصفحة من جديد. إذا كنت في مكالمة، افتحها مرة أخرى.</string>
+</resources>
