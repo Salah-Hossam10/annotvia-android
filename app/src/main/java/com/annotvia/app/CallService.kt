@@ -27,11 +27,17 @@ class CallService : Service() {
         private const val CHANNEL = "call"
         private const val MAX_MS = 3L * 60 * 60 * 1000   // safety: never longer than 3 hours
 
+        // the call notification is showing (set and read on the main thread)
+        private var running = false
+
         fun start(ctx: Context, code: String, atEar: Boolean) {
             // Android only lets a microphone service start once the microphone permission is granted
             if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
             try {
-                ctx.startForegroundService(Intent(ctx, CallService::class.java).putExtra("code", code).putExtra("ear", atEar))
+                val i = Intent(ctx, CallService::class.java).putExtra("code", code).putExtra("ear", atEar)
+                // v1.4 earphones in or out during a call only pass the change on. Android does not let an app start a microphone
+                // service while the phone is locked, so the one already running is never started again.
+                if (running) ctx.startService(i) else ctx.startForegroundService(i)
             } catch (_: Exception) { }
         }
 
@@ -56,9 +62,11 @@ class CallService : Service() {
             .setOngoing(true)
             .setContentIntent(open)
             .build()
-        try {
+        if (running) nm.notify(1, n)
+        else try {
             if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             else startForeground(1, n)
+            running = true
         } catch (_: Exception) { stopSelf(); return START_NOT_STICKY }
 
         val pm = getSystemService(PowerManager::class.java)
@@ -73,7 +81,7 @@ class CallService : Service() {
     override fun onDestroy() {
         try { if (cpu?.isHeld == true) cpu?.release() } catch (_: Exception) { }
         try { if (ear?.isHeld == true) ear?.release() } catch (_: Exception) { }
-        cpu = null; ear = null
+        cpu = null; ear = null; running = false
         super.onDestroy()
     }
 }
