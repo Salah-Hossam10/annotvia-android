@@ -11,6 +11,7 @@ The portal (https://panel.annotvia.com) in an app, plus what a website can't do 
 - When the phone runs out of memory the page opens again, and the app does not close (v1.3).
 - Earphones plugged in or out while the phone is locked never stop a running call (v1.4).
 - Alerts when the app is closed, once the person turns them on in the bell (v1.5). An alert during a call makes no sound.
+- The number on the app's icon follows the bell (v1.6), on phones that show numbers.
 - When a newer app is published on the website, the app offers the update.
 
 Everything else is the live website: deploy the website as usual and the app shows the change the next time it opens.

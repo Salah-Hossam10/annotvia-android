@@ -402,6 +402,9 @@ class MainActivity : Activity() {
             try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) { }
         }
 
+        /** v1.6 how many things are unread in the bell: the number on the app's icon */
+        @JavascriptInterface fun badge(n: Int) = main.post { AlertService.badge(this@MainActivity, n) }.let { }
+
         /** v1.5 the phone's own settings page for this app's notifications */
         @JavascriptInterface fun alertSettings() = main.post {
             try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) } catch (_: Exception) { }
