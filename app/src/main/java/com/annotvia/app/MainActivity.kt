@@ -18,6 +18,8 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
+import android.app.NotificationManager
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.Gravity
@@ -40,6 +42,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
+import com.google.firebase.messaging.FirebaseMessaging
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,6 +54,7 @@ import kotlin.concurrent.thread
  *  - the call and the recording keep running when the screen turns off or the phone is locked (CallService)
  *  - Google sign-in opens in Chrome (Google refuses sign-in inside apps' web views) and comes back here
  *  - files the portal saves (recordings, ZIPs, CSVs) go to the phone's Downloads folder
+ *  - v1.5 alerts on the phone when the app is closed, once the person turns them on in the bell (AlertService)
  *  - v1.3 without internet: a clear page that opens the portal by itself when the connection is back; and when the phone is out
  *    of memory and Android ends the web page, the page opens again instead of the app closing
  * Everything else is the live website, so every website update reaches the app without an app update.
@@ -75,6 +79,8 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 11
         private const val REQ_FILE = 12
         private const val REQ_NOTIFY = 13
+        private const val REQ_ALERTS = 14
+        private val PAGE = Regex("[a-z][a-z-]{1,30}")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -258,13 +264,36 @@ class MainActivity : Activity() {
             val q = d.encodedQuery
             return if (q.isNullOrEmpty()) BuildConfig.PORTAL + "/" else BuildConfig.PORTAL + "/?" + q
         }
+        alertPage(i)?.let { return BuildConfig.PORTAL + "/#" + it }
         return BuildConfig.PORTAL + "/"
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val d = intent.data
-        if (d != null && d.scheme == "annotvia") web.loadUrl(startUrl(intent))
+        if (d != null && d.scheme == "annotvia") { web.loadUrl(startUrl(intent)); return }
+        // an alert was tapped while the portal is open: the page itself decides, so a call or half-typed text is never lost
+        alertPage(intent)?.let { tell("annotvia-open", JSONObject().put("page", it)) }
+    }
+
+    private fun alertPage(i: Intent?): String? = i?.getStringExtra(AlertService.PAGE)?.takeIf { PAGE.matches(it) }
+
+    /** sends an event to the portal's page; JSONObject escapes every value */
+    private fun tell(event: String, detail: JSONObject) = main.post {
+        if (isFinishing || isDestroyed || Uri.parse(web.url ?: "").host != portal.host) return@post
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('$event',{detail:$detail}))", null)
+    }.let { }
+
+    private fun alertsAllowed() = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    /** the address of this phone at Google's alert service, handed to the portal, which keeps it for the person signed in */
+    private fun alertToken() {
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
+                if (t.isSuccessful && !t.result.isNullOrEmpty()) tell("annotvia-alerts", JSONObject().put("token", t.result))
+                else tell("annotvia-alerts", JSONObject().put("error", "failed"))
+            }
+        } catch (_: Exception) { tell("annotvia-alerts", JSONObject().put("error", "failed")) }
     }
 
     private fun openOutside(u: Uri) {
@@ -284,6 +313,9 @@ class MainActivity : Activity() {
                 router.start()
                 p.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
             } else p.deny()
+        }
+        if (requestCode == REQ_ALERTS) {
+            if (alertsAllowed()) alertToken() else tell("annotvia-alerts", JSONObject().put("error", "blocked"))
         }
     }
 
@@ -352,6 +384,27 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 openOutside(u)
             }
+        }.let { }
+
+        /** v1.5 alerts: true when Android lets this app show notifications */
+        @JavascriptInterface fun alertsAllowed(): Boolean = this@MainActivity.alertsAllowed()
+
+        /** v1.5 turn alerts on. The answer comes as the event "annotvia-alerts": {token} or {error:"blocked"|"failed"} */
+        @JavascriptInterface fun alertsOn(ask: Boolean) = main.post {
+            AlertService.channels(this@MainActivity)
+            if (alertsAllowed()) alertToken()
+            else if (ask && Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_ALERTS)
+            else tell("annotvia-alerts", JSONObject().put("error", "blocked"))
+        }.let { }
+
+        /** v1.5 this phone gives its address back, so nothing more can reach it */
+        @JavascriptInterface fun alertsOff() {
+            try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) { }
+        }
+
+        /** v1.5 the phone's own settings page for this app's notifications */
+        @JavascriptInterface fun alertSettings() = main.post {
+            try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) } catch (_: Exception) { }
         }.let { }
 
         @JavascriptInterface fun openExternal(url: String) = main.post {

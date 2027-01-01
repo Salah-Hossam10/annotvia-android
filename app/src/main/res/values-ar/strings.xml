@@ -6,4 +6,6 @@
     <string name="off_text_net">هاتفك متصل بالإنترنت، لكن الصفحة لم تفتح. انتظر قليلًا ثم حاول مرة أخرى.</string>
     <string name="off_retry">حاول مرة أخرى</string>
     <string name="page_restarted">ذاكرة الهاتف كانت ممتلئة، ففتحنا الصفحة من جديد. إذا كنت في مكالمة، افتحها مرة أخرى.</string>
+    <string name="alerts_channel">تنبيهات العمل</string>
+    <string name="alerts_quiet">تنبيهات أثناء المكالمة (بدون صوت)</string>
 </resources>

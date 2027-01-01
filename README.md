@@ -2,11 +2,15 @@
 
 The portal (https://panel.annotvia.com) in an app, plus what a website can't do on a phone:
 
-- Calls use the phone's own microphone or wired earphones, never Bluetooth.
+- Calls use the connected earphones (wired first, then Bluetooth), or the phone at the ear. It switches by itself.
 - The call and recording keep running when the screen turns off or the phone is locked ("Call in progress" notification).
 - The screen turns off at the ear, like a normal phone call.
 - Google sign-in opens in Chrome and comes back to the app.
 - Files the portal saves go to Downloads/Annotvia.
+- Without internet it shows a clear page and opens the portal by itself when the connection is back (v1.3).
+- When the phone runs out of memory the page opens again, and the app does not close (v1.3).
+- Earphones plugged in or out while the phone is locked never stop a running call (v1.4).
+- Alerts when the app is closed, once the person turns them on in the bell (v1.5). An alert during a call makes no sound.
 - When a newer app is published on the website, the app offers the update.
 
 Everything else is the live website: deploy the website as usual and the app shows the change the next time it opens.
@@ -38,3 +42,9 @@ version must be signed with the same key, or phones refuse to install it over th
 ```json
 { "versionCode": 2, "apk": "/app/annotvia.apk", "notes": "Better call sound." }
 ```
+
+## Alerts (v1.5)
+
+`app/google-services.json` comes from the Firebase project (Android app `com.annotvia.app`); the build stops with a clear message
+without it. The server key ("Generate new private key") is a different file: it goes only into the Cloudflare secret
+`FCM_SERVICE_ACCOUNT` and never into this repository.

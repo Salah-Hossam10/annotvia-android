@@ -28,7 +28,8 @@ class CallService : Service() {
         private const val MAX_MS = 3L * 60 * 60 * 1000   // safety: never longer than 3 hours
 
         // the call notification is showing (set and read on the main thread)
-        private var running = false
+        @Volatile var running = false
+            private set
 
         fun start(ctx: Context, code: String, atEar: Boolean) {
             // Android only lets a microphone service start once the microphone permission is granted

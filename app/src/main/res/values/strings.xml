@@ -6,4 +6,6 @@
     <string name="off_text_net">Your phone is online, but the page did not open. Wait a moment, then try again.</string>
     <string name="off_retry">Try again</string>
     <string name="page_restarted">The phone was low on memory, so the page was opened again. If you were in a call, open it again.</string>
+    <string name="alerts_channel">Work alerts</string>
+    <string name="alerts_quiet">Alerts during a call (no sound)</string>
 </resources>

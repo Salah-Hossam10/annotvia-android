@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "575543458103",
+    "project_id": "annotvia-ai-a59c4",
+    "storage_bucket": "annotvia-ai-a59c4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:575543458103:android:1a4adff583f50e9b7042b2",
+        "android_client_info": {
+          "package_name": "com.annotvia.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCkj2sPUjXE9eoHbtlYTDfuRTy1AYzH7sw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
